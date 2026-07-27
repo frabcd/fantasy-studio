@@ -69,10 +69,22 @@ def _keyword_fallback(text: str) -> dict:
     """No-LLM extraction: setting keywords + sky words. Always succeeds."""
     t = text.lower()
     out: dict = {"title": text.strip()[:60] or "Fantasy Studio Game", "world": {}}
-    for k in _PLAYER_KINDS:              # first named subject = the player
-        if k in t:
-            out["player"] = {"name": k}
-            break
+    # Uploaded characters are added to the local library at runtime, so a
+    # fixed tuple alone cannot cast them when Ollama is unavailable. Choose
+    # the earliest named library asset in the prompt (the prompt's subject).
+    candidates = set(_PLAYER_KINDS)
+    try:
+        from app.game_export import library as _library
+        candidates.update(_library._load().keys())
+    except Exception:
+        pass
+    hits = []
+    for k in candidates:
+        match = re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", t)
+        if match:
+            hits.append((match.start(), -len(k), k))
+    if hits:
+        out["player"] = {"name": min(hits)[2]}
     for w in ("city", "street", "downtown", "mountain", "canyon", "desert",
               "underwater", "ocean", "sea", "lake", "river", "reef",
               "beach", "swamp", "volcano", "arctic", "tundra", "hill",

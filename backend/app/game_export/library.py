@@ -12,6 +12,7 @@ from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 LIBRARY_JSON = BACKEND_ROOT / "assets" / "library.json"
+USER_LIBRARY_JSON = BACKEND_ROOT / "data" / "game_user_library.json"
 
 _SYNONYMS = {
     "puppy": "dog", "hound": "dog", "doggo": "dog",
@@ -21,16 +22,29 @@ _SYNONYMS = {
 }
 
 
-def _load() -> dict:
+def _read(path: Path) -> dict:
     try:
-        return json.loads(LIBRARY_JSON.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
-def _save(lib: dict) -> None:
+def _load_user() -> dict:
+    return _read(USER_LIBRARY_JSON)
+
+
+def _load() -> dict:
+    lib = _read(LIBRARY_JSON)
+    lib.update(_load_user())
+    return lib
+
+
+def _save_user(lib: dict) -> None:
     import json as _json
-    LIBRARY_JSON.write_text(_json.dumps(lib, indent=2) + "\n", encoding="utf-8")
+    USER_LIBRARY_JSON.parent.mkdir(parents=True, exist_ok=True)
+    USER_LIBRARY_JSON.write_text(
+        _json.dumps(lib, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def register(kind: str, glb_path: str | Path, ready: bool = False) -> None:
@@ -46,14 +60,15 @@ def register(kind: str, glb_path: str | Path, ready: bool = False) -> None:
     except ValueError:
         rel = str(p).replace("\\", "/")
     lib = _load()
+    user_lib = _load_user()
     cur = lib.get(k)
     if ready:
-        lib[k] = rel
+        user_lib[k] = rel
     elif isinstance(cur, str):
         return                      # a ready optimized asset already wins
     else:
-        lib[k] = {"raw": rel}
-    _save(lib)
+        user_lib[k] = {"raw": rel}
+    _save_user(user_lib)
 
 
 def resolve(kind: str) -> str | None:
@@ -62,6 +77,7 @@ def resolve(kind: str) -> str | None:
     use via the CPU-Blender optimizer, then cached as ready."""
     k = (kind or "").strip().lower()
     lib = _load()
+    user_lib = _load_user()
     for key in (k, _SYNONYMS.get(k, ""), *(w for w in k.split() if w in lib)):
         entry = lib.get(key)
         if not entry:
@@ -79,8 +95,9 @@ def resolve(kind: str) -> str | None:
             from .bake import optimize_asset
             optimize_asset(raw, out, target_tris=45000,
                            height_m=default_height(key), verbose=False)
-            lib[key] = str(out.relative_to(BACKEND_ROOT)).replace("\\", "/")
-            _save(lib)
+            ready_rel = str(out.relative_to(BACKEND_ROOT)).replace("\\", "/")
+            user_lib[key] = ready_rel
+            _save_user(user_lib)
             return str(out)
         except Exception:
             return str(raw)          # bridge down etc. — raw beats nothing

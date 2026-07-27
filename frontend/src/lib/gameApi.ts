@@ -37,8 +37,21 @@ export interface GameHealth {
   ok: boolean
   gpu_free: boolean
   gpu?: string | null            // CUDA device name when generation runs on GPU
+  vram_total_gb?: number | null
+  vram_free_gb?: number | null
+  cpu_threads?: number
+  ram_total_gb?: number | null
+  ram_free_gb?: number | null
+  profile?: string
   ollama: boolean
   library_kinds: string[]
+  safe_modes?: {
+    '3d': boolean
+    topdown: boolean
+    side: boolean
+    image_to_3d: boolean
+    local_ai: boolean
+  }
 }
 
 async function j<T>(res: Response): Promise<T> {
@@ -57,6 +70,23 @@ export async function rerollAsset(kind: string): Promise<{ ok: boolean }> {
 
 export async function gameHealth(): Promise<GameHealth> {
   return j(await fetch('/api/game/health'))
+}
+
+export async function uploadReferenceAsset(name: string, file: File) {
+  const form = new FormData()
+  form.append('name', name)
+  form.append('file', file)
+  return j<{
+    ok: boolean
+    name: string
+    pattern: string
+    optimized: boolean
+    asset: string
+    playable: boolean
+    playable_asset?: string | null
+  }>(
+    await fetch('/api/game/reference-asset', { method: 'POST', body: form })
+  )
 }
 
 // Inspector (Phase 42): what the user clicked in the running game — edits

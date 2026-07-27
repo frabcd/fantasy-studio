@@ -13,7 +13,7 @@ import time
 import traceback
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -24,6 +24,11 @@ GAME_JOBS_DIR = BACKEND_ROOT / "renders" / "game_jobs"
 _jobs: dict[int, dict] = {}
 _next_id = 1
 _lock = threading.Lock()
+# TripoSR is the heaviest local workload. A single RTX 4060 Laptop GPU can
+# run it reliably, but two simultaneous conversions (or a resident Ollama
+# model plus one conversion) can exhaust 8 GB VRAM. Serialize only this lane;
+# normal game builds, playback, and exports remain concurrent.
+_reference_lock = threading.Lock()
 
 
 def _record_start(prompt: str) -> int | None:
@@ -1174,27 +1179,223 @@ def reroll_asset(req: RerollAssetRequest):
 
 @router.get("/api/game/health")
 def game_health():
-    """Game mode works without a GPU — report what's available."""
+    """Report the real local capacity and the automatic safety profile."""
+    import os
     from app.game_export import library as lib
     kinds = []
     try:
         import json as _json
-        kinds = list(_json.loads(lib.LIBRARY_JSON.read_text(encoding="utf-8")).keys())
+        kinds = list(lib._load().keys())
     except Exception:
         pass
     ollama = False
     try:
         from app.orchestrator.llm import OllamaClient
-        ollama = OllamaClient().is_alive()
+        client = OllamaClient()
+        ollama = client.is_alive() and client.has_model()
     except Exception:
         pass
     gpu_name = None
+    vram_total_gb = None
+    vram_free_gb = None
     try:
         from app.game_export.generate import gpu_available
         if gpu_available():
             import torch
             gpu_name = torch.cuda.get_device_name(0)
+            free_b, total_b = torch.cuda.mem_get_info(0)
+            vram_total_gb = round(total_b / (1024 ** 3), 1)
+            vram_free_gb = round(free_b / (1024 ** 3), 1)
     except Exception:
         pass
-    return {"ok": True, "gpu_free": True, "gpu": gpu_name, "ollama": ollama,
-            "library_kinds": kinds}
+    ram_total_gb = None
+    ram_free_gb = None
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        ram_total_gb = round(vm.total / (1024 ** 3), 1)
+        ram_free_gb = round(vm.available / (1024 ** 3), 1)
+    except Exception:
+        pass
+    logical_cpu = os.cpu_count() or 1
+    image_3d_ready = bool(gpu_name and (vram_total_gb or 0) >= 6.0)
+    profile = "Auto Safe - 8 GB GPU" if image_3d_ready else "CPU-safe game mode"
+    return {
+        "ok": True,
+        "gpu_free": (vram_free_gb or 0) >= 5.5 if gpu_name else True,
+        "gpu": gpu_name,
+        "vram_total_gb": vram_total_gb,
+        "vram_free_gb": vram_free_gb,
+        "cpu_threads": logical_cpu,
+        "ram_total_gb": ram_total_gb,
+        "ram_free_gb": ram_free_gb,
+        "profile": profile,
+        "ollama": ollama,
+        "library_kinds": kinds,
+        "safe_modes": {
+            "3d": True,
+            "topdown": True,
+            "side": True,
+            "image_to_3d": image_3d_ready,
+            "local_ai": ollama,
+        },
+    }
+
+
+@router.post("/api/game/reference-asset")
+async def create_reference_asset(
+    name: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Turn an uploaded reference image into a reusable local 3D game asset."""
+    import asyncio
+    import hashlib
+    import re
+    import shutil
+
+    clean_name = re.sub(r"[^a-z0-9 _-]+", "", (name or "").strip().lower())
+    clean_name = re.sub(r"\s+", " ", clean_name)[:48].strip()
+    if len(clean_name) < 2:
+        raise HTTPException(400, "Give the character a short name.")
+
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(400, "Use a PNG, JPG, JPEG, or WEBP image.")
+    payload = await file.read(25 * 1024 * 1024 + 1)
+    await file.close()
+    if not payload or len(payload) > 25 * 1024 * 1024:
+        raise HTTPException(400, "The image must be between 1 byte and 25 MB.")
+
+    cache_dir = BACKEND_ROOT / "renders" / "_actor_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(clean_name.encode("utf-8") + payload).hexdigest()[:16]
+    ref_png = cache_dir / f"user_{key}_ref.png"
+    raw_glb = cache_dir / f"user_{key}_raw.glb"
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_name).strip("_")
+    final_glb = BACKEND_ROOT / "assets" / "user_library" / f"{slug}.glb"
+
+    try:
+        from PIL import Image
+        from io import BytesIO
+        image = Image.open(BytesIO(payload)).convert("RGBA")
+        image.thumbnail((1536, 1536))
+        image.save(ref_png, "PNG")
+    except Exception as exc:
+        raise HTTPException(400, f"Could not read that image: {exc}")
+
+    # Never queue multiple 8 GB conversions invisibly. A clear busy response
+    # is safer than letting Windows page GPU memory and appearing frozen.
+    if not _reference_lock.acquire(blocking=False):
+        raise HTTPException(
+            409,
+            "Another image-to-3D character is already being made. "
+            "Wait for it to finish, then try this one.",
+        )
+
+    def prepare_gpu() -> None:
+        """Free Ollama's resident VRAM before TripoSR loads its model."""
+        import gc
+        import json
+        import os
+        import urllib.request
+
+        try:
+            model = os.environ.get("OLLAMA_MODEL", "gemma3:4b")
+            host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+            body = json.dumps({
+                "model": model,
+                "prompt": "",
+                "stream": False,
+                "keep_alive": 0,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{host}/api/generate",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15):
+                pass
+        except Exception:
+            # Ollama may already be unloaded/offline; that is fine.
+            pass
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                free_b, _ = torch.cuda.mem_get_info(0)
+                if free_b < int(5.5 * 1024 ** 3):
+                    raise RuntimeError(
+                        f"only {free_b / (1024 ** 3):.1f} GB GPU memory is free; "
+                        "close another GPU-heavy app and try again"
+                    )
+        except ImportError:
+            pass
+
+    def build_asset() -> dict:
+        prepare_gpu()
+        from app.asset_gen.mesh import generate_mesh
+        from app.game_export import library
+        from app.game_export.generate import guess_pattern
+
+        pattern = guess_pattern(clean_name)
+        generate_mesh(
+            ref_png,
+            raw_glb,
+            engine="triposr",
+            tier="fast",
+            base_pattern=pattern,
+        )
+        final_glb.parent.mkdir(parents=True, exist_ok=True)
+        optimized = False
+        try:
+            from app.game_export.bake import optimize_asset
+            optimize_asset(
+                raw_glb,
+                final_glb,
+                target_tris=45000,
+                height_m=library.default_height(clean_name),
+                ref_png=ref_png,
+                pattern=pattern,
+                verbose=False,
+            )
+            optimized = final_glb.exists()
+        except Exception:
+            shutil.copy2(raw_glb, final_glb)
+        library.register(clean_name, final_glb, ready=True)
+        playable_asset = None
+        try:
+            from app.game_export.bake import ensure_playable
+            candidate = ensure_playable(clean_name, verbose=False)
+            if candidate and Path(candidate).exists():
+                from app.game_export.verify_game import _glb_json
+                glb = _glb_json(Path(candidate))
+                if glb.get("skins") and glb.get("animations"):
+                    playable_asset = candidate
+        except Exception:
+            playable_asset = None
+        return {
+            "ok": True,
+            "name": clean_name,
+            "pattern": pattern,
+            "optimized": optimized,
+            "asset": str(final_glb),
+            "playable": bool(playable_asset),
+            "playable_asset": playable_asset,
+        }
+
+    try:
+        return await asyncio.to_thread(build_asset)
+    except Exception as exc:
+        raise HTTPException(500, f"Image-to-3D failed: {type(exc).__name__}: {exc}")
+    finally:
+        try:
+            import gc
+            import torch
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        _reference_lock.release()

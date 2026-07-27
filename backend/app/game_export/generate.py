@@ -28,11 +28,13 @@ class GPUUnavailable(RuntimeError):
 
 
 _QUADRUPED = ("dog", "cat", "horse", "cow", "wolf", "fox", "deer", "lion",
-              "tiger", "bear", "pig", "sheep", "goat", "rabbit")
+              "tiger", "bear", "pig", "sheep", "goat", "rabbit", "rhino",
+              "rhinoceros", "elephant", "giraffe", "zebra", "moose", "elk")
 # Human roles/professions are ALWAYS biped — never ask the LLM. Ollama once
 # classified 'hunter' as a quadruped (cached!), so the player got a
 # four-legged rig and shipped looking like a dog (2026-07-15).
-_BIPED = ("hunter", "archer", "soldier", "warrior", "ranger", "ninja",
+_BIPED = ("man", "woman", "person", "human", "wizard", "knight", "samurai",
+          "viking", "hunter", "archer", "soldier", "warrior", "ranger", "ninja",
           "pirate", "king", "queen", "prince", "princess", "farmer",
           "cowboy", "cowgirl", "hero", "heroine", "elf", "dwarf", "orc",
           "goblin", "zombie", "skeleton", "vampire", "witch", "astronaut",
@@ -51,9 +53,7 @@ _AQUATIC = ("whale", "shark", "fish", "dolphin", "orca", "mermaid", "octopus",
 # headless Blender for the vehicle orientation normalize (5.1 preferred;
 # config default may point at an older install)
 from app.config import BLENDER_EXE as _CFG_BEXE
-from pathlib import Path as _P
-BLENDER_EXE = (_CFG_BEXE if _P(_CFG_BEXE).exists()
-               else r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
+BLENDER_EXE = _CFG_BEXE
 
 _PATTERNS = ("biped", "quadruped", "flying", "aquatic", "vehicle", "static")
 _PATTERN_CACHE = BACKEND_ROOT / "renders" / "_pattern_cache.json"

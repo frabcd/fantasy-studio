@@ -2953,6 +2953,7 @@ async function main() {
                          actions[Object.keys(actions)[0]];
     actions.__idle = pick('idle'); actions.__walk = pick('walk'); actions.__run = pick('run');
     actions.__attack = actions['attack'] || null;    // one-shot swing overlay
+    actions.__jump = actions['jump'] || null;         // optional authored air pose
     if (actions.__attack) {
       actions.__attack.setLoop(THREE.LoopOnce, 1);
       actions.__attack.clampWhenFinished = false;
@@ -4051,6 +4052,7 @@ async function main() {
       + (ATTACK !== 'none' ? ' · F to attack' : '');
   }
   let vSpeed = 0, hudTick = 0, prevV = 0, leanP = 0, leanR = 0;
+  let wasGrounded = true, airTime = 0, landPulse = 0;
   const camTarget = new THREE.Vector3();
   const _camWant = new THREE.Vector3();
 
@@ -4247,14 +4249,53 @@ async function main() {
       puffDust(nt.x, hAt(nt.x, nt.z), nt.z);
       _dustT = 0.22;
     }
+    const groundedNow = kcc.computedGrounded();
+    if (!groundedNow) {
+      airTime += dt;
+    } else {
+      if (!wasGrounded && airTime > 0.08) landPulse = 1.0;
+      airTime = 0;
+    }
     if (mixer) {
-      setAnim(speed < 0.1 ? actions.__idle : (mv.run && mv.mag > 0.3 ? actions.__run : actions.__walk));
+      if (!groundedNow) {
+        // Authored jump clips win. Older/user-uploaded rigs still look
+        // intentional: slow the current gait instead of running in mid-air.
+        if (actions.__jump) setAnim(actions.__jump);
+      } else {
+        setAnim(speed < 0.1 ? actions.__idle : (mv.run && mv.mag > 0.3 ? actions.__run : actions.__walk));
+      }
       if (current && current.getClip()) {
         const base = current === actions.__run ? P.run_speed : P.walk_speed;
-        current.timeScale = speed > 0.1 ? Math.max(speed / base, 0.5) : 1.0;
+        current.timeScale = !groundedNow
+          ? (actions.__jump ? 1.0 : 0.18)
+          : (speed > 0.1 ? Math.max(speed / base, 0.5) : 1.0);
       }
       mixer.update(dt);
     }
+    wasGrounded = groundedNow;
+
+    // Universal procedural secondary motion. It works on every imported GLB,
+    // even when its skeleton has unusual bone names.
+    landPulse = Math.max(0, landPulse - dt * 5.5);
+    let sx = 1, sy = 1, sz = 1;
+    if (!kcc.computedGrounded() && !FLY && !SWIM && !DRIVE) {
+      const tuck = Math.min(airTime * 4, 1);
+      sx = sz = 1.0 + 0.035 * tuck;
+      sy = 1.0 - 0.055 * tuck;
+    } else if (landPulse > 0) {
+      const squash = Math.sin(landPulse * Math.PI);
+      sx = sz = 1.0 + 0.055 * squash;
+      sy = 1.0 - 0.085 * squash;
+    } else if (FLY) {
+      const glide = Math.sin(performance.now() / 210);
+      sy = 1.0 + glide * 0.018;
+      sz = 1.0 - glide * 0.012;
+    } else if (SWIM) {
+      const stroke = Math.sin(performance.now() / 250) * Math.min(speed / Math.max(P.run_speed, 1), 1);
+      sx = 1.0 + stroke * 0.018;
+      sz = 1.0 - stroke * 0.035;
+    }
+    holder.scale.set(sx, sy, sz);
 
     // Inspect mode is a SOFT FREEZE: NPCs, damage and timers hold still so
     // you can edit in peace, but the camera, player and rendering stay live

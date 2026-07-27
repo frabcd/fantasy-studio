@@ -34,7 +34,7 @@ def ensure_bridge(verbose: bool = True) -> bool:
         print("[bake] blender bridge down — relaunching headless instance")
     import subprocess
     import time
-    exe = r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"
+    from app.config import BLENDER_EXE as exe
     try:
         from app.main import get_setting   # lazy: avoids circular import at load time
         exe = get_setting("blender_executable_path") or exe
@@ -995,8 +995,11 @@ def ensure_playable(kind: str, verbose: bool = True) -> str | None:
     quadrupeds the trot gait; vehicles aren't playable yet (returns None)."""
     from . import library
     from .generate import guess_pattern
-    anim = BACKEND_ROOT / "assets" / "library" / f"{kind.lower().replace(' ', '_')}_anim.glb"
     static = library.resolve(kind)
+    static_path = Path(static) if static else None
+    anim_dir = (static_path.parent if static_path and static_path.parent.name == "user_library"
+                else BACKEND_ROOT / "assets" / "library")
+    anim = anim_dir / f"{kind.lower().replace(' ', '_')}_anim.glb"
     # Serve the cached rig ONLY if it is at least as new as the static mesh it was
     # rigged from. A re-baked static (an orientation or texture fix) MUST
     # invalidate the derived _anim.glb — otherwise the stale rig ships silently.
@@ -1131,7 +1134,7 @@ def fix_facing_on_disk(hero_glb: Path, verbose: bool = True) -> None:
         if verbose:
             print(f"[bake] disk facing: {rot:.0f} deg is a SIGN call — skipping (axis-only policy)")
         return
-    exe = r"C:\Program Files\Blender Foundation\Blender 5.1lender.exe"
+    from app.config import BLENDER_EXE as exe
     try:
         from app.main import get_setting
         exe = get_setting("blender_executable_path") or exe

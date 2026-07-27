@@ -396,8 +396,12 @@ def _load_triposr():
     if unexpected:
         print(f"[triposr] {len(unexpected)} unexpected key(s) ignored (first 3): {unexpected[:3]}")
 
-    model.renderer.set_chunk_size(8192)
-    model.to(device)
+    # Fit the renderer comfortably on an 8 GB RTX 4060.
+    model.renderer.set_chunk_size(4096)
+    if device == "cuda":
+        model.to(device=device, dtype=torch.float16)
+    else:
+        model.to(device)
     _TRIPOSR_MODEL = model
     return model
 
@@ -682,10 +686,24 @@ def _gen_triposr(pil_image, output_path: Path, foreground_ratio: float = 0.85,
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     prepped = _prep_image(pil_image, size=512, foreground_ratio=foreground_ratio)
-    scene_codes = model([prepped], device=device)
+    if device == "cuda":
+        with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.float16):
+            scene_codes = model([prepped], device=device)
+    else:
+        with torch.inference_mode():
+            scene_codes = model([prepped], device=device)
     # Phase 19 mesh-quality: bump marching-cubes resolution 256→320 for finer
     # geometry (less blobby). threshold 25 keeps the surface tight.
-    meshes = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=320, threshold=25.0)
+    if device == "cuda":
+        with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=torch.float16):
+            meshes = model.extract_mesh(
+                scene_codes, has_vertex_color=True, resolution=256, threshold=25.0
+            )
+    else:
+        with torch.inference_mode():
+            meshes = model.extract_mesh(
+                scene_codes, has_vertex_color=True, resolution=256, threshold=25.0
+            )
     if not meshes:
         raise RuntimeError("TripoSR returned no meshes")
     mesh = meshes[0]

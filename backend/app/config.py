@@ -31,7 +31,9 @@ DB_PATH = DATA_DIR / "blender_lane.db"
 HOST = os.getenv("BLENDER_LANE_HOST", "127.0.0.1")
 PORT = int(os.getenv("BLENDER_LANE_PORT", "8789"))
 
-DEFAULT_BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
+_PORTABLE_BLENDER_EXE = ROOT.parent / "Runtime" / "Blender" / "blender.exe"
+DEFAULT_BLENDER_EXE = str(_PORTABLE_BLENDER_EXE) if _PORTABLE_BLENDER_EXE.exists() \
+    else r"C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
 ALT_BLENDER_EXE = r"C:\Program Files\Blender Foundation\Blender\blender.exe"
 
 BLENDER_EXE = os.getenv("BLENDER_EXE", DEFAULT_BLENDER_EXE)

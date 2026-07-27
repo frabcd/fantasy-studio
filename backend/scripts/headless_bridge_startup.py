@@ -17,6 +17,7 @@ interactive mode — same protocol, same handlers.
 import sys
 import os
 import time
+from pathlib import Path
 
 
 def main():
@@ -28,17 +29,21 @@ def main():
     # Allow port override from env
     port = int(os.environ.get("FANTASY_STUDIO_BRIDGE_PORT", "9876"))
 
-    import addon_utils
     import bpy  # noqa: F401
 
-    # Enable the addon. This triggers register() which starts the socket server.
-    addon_name = "fantasy_studio_bridge"
+    # The repository keeps the add-on beside the backend instead of inside the
+    # user's Blender profile. Put that development add-on directory on the
+    # import path so a portable Blender install works without a manual copy.
+    addon_root = Path(__file__).resolve().parents[1] / "blender_addons"
+    if str(addon_root) not in sys.path:
+        sys.path.insert(0, str(addon_root))
+
     try:
-        addon_utils.enable(addon_name, default_set=True, persistent=True)
-        print(f"[headless_bridge] addon '{addon_name}' enabled")
+        import fantasy_studio_bridge  # type: ignore
+        fantasy_studio_bridge.register()
+        print("[headless_bridge] addon 'fantasy_studio_bridge' enabled")
     except Exception as e:
         print(f"[headless_bridge] FAILED to enable addon: {e}")
-        print(f"[headless_bridge] is it installed under <blender>/scripts/addons/?")
         sys.exit(1)
 
     # Import the bridge_server module so we can manually drive the drain

@@ -3,12 +3,12 @@
 // then embedded right here so the user plays what they typed.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Crosshair, Download, FolderPlus, Gamepad2, Loader2, Maximize2, RotateCcw } from 'lucide-react'
+import { Crosshair, Download, FolderPlus, Gamepad2, ImagePlus, Loader2, Maximize2, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   addLevelToProject, createProject, exportGame, exportProject, gameHealth,
   getGameJob, listProjects, openLevel, removeLevelFromProject, revealProjectZip,
-  rerollAsset, updateLevel,
+  rerollAsset, updateLevel, uploadReferenceAsset,
   type GameHealth, type GameJob, type GameProject,
 } from '@/lib/gameApi'
 
@@ -81,6 +81,10 @@ export default function GameStudio() {
   const [lineA, setLineA] = useState<Pick | null>(null)    // line tool first click
   const [selLine, setSelLine] = useState<{ a: Pick; b: Pick } | null>(null)
   const [showRules, setShowRules] = useState(false)        // Truth Table panel
+  const [referenceFile, setReferenceFile] = useState<File | null>(null)
+  const [referenceName, setReferenceName] = useState('')
+  const [convertingReference, setConvertingReference] = useState(false)
+  const [referenceStatus, setReferenceStatus] = useState<string | null>(null)
   const pollRef = useRef<number | null>(null)
   const gameFrameRef = useRef<HTMLIFrameElement | null>(null)
   const hubFrameRef = useRef<HTMLIFrameElement | null>(null)
@@ -175,6 +179,28 @@ export default function GameStudio() {
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [pollJob, style, view])
+
+  const makeReferenceAsset = useCallback(async () => {
+    if (!referenceFile || referenceName.trim().length < 2 || convertingReference) return
+    setConvertingReference(true)
+    setError(null)
+    setReferenceStatus('Removing the background and building the 3D mesh...')
+    try {
+      const result = await uploadReferenceAsset(referenceName.trim(), referenceFile)
+      setReferenceStatus(
+        result.playable
+          ? `${result.name} is rigged, animated, and ready to star in a game.`
+          : `${result.name} is ready as a 3D scene asset.`
+      )
+      setPrompt((current) => current.trim() || `A ${result.name} explores a magical world`)
+      setHealth(await gameHealth())
+    } catch (e) {
+      setReferenceStatus(null)
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setConvertingReference(false)
+    }
+  }, [referenceFile, referenceName, convertingReference])
 
   // Phase 43 level tiles: click a level -> exact re-export opens as a live
   // job in the player above — play it, Inspect it, edit it, save it back.
@@ -419,14 +445,66 @@ export default function GameStudio() {
           ))}
         </div>
 
+        <div className="rounded-xl border border-[#5cffc9]/15 bg-[#5cffc9]/[0.03] p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-[#b5b2ca] hover:border-[#5cffc9]/40">
+              <ImagePlus className="h-4 w-4 text-[#5cffc9]" />
+              {referenceFile ? referenceFile.name : 'Upload character image'}
+              <input
+                type="file"
+                className="hidden"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => {
+                  setReferenceFile(event.target.files?.[0] ?? null)
+                  setReferenceStatus(null)
+                }}
+              />
+            </label>
+            <input
+              value={referenceName}
+              onChange={(event) => setReferenceName(event.target.value)}
+              placeholder="character name, e.g. blue robot"
+              className="min-w-[220px] rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-xs text-white placeholder:text-[#4a4764] focus:border-[#5cffc9]/40 focus:outline-none"
+            />
+            <button
+              onClick={makeReferenceAsset}
+              disabled={!referenceFile || referenceName.trim().length < 2 || convertingReference}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#5cffc9]/15 px-3 py-2 text-xs font-semibold text-[#5cffc9] hover:bg-[#5cffc9]/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {convertingReference ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+              {convertingReference ? 'Making 3D...' : 'Make 3D character'}
+            </button>
+          </div>
+          <p className="text-center text-[10px] font-mono text-[#5a5770]">
+            Use a clear image with one full character and a simple background. It stays on this computer.
+          </p>
+          {referenceStatus && (
+            <p className="text-center text-[11px] font-mono text-[#5cffc9]">{referenceStatus}</p>
+          )}
+        </div>
+
         {/* health strip + the CASTABLE CHARACTER LIBRARY (your generations) */}
         {health && (
           <>
-            <p className="text-center text-[11px] text-[#4a4764] font-mono">
-              {health.gpu ? `GPU: ${health.gpu} (~6 min characters)` : 'no GPU needed'} · ollama{' '}
-              {health.ollama ? 'online' : 'offline (keyword fallback)'} ·{' '}
-              {health.library_kinds.length} characters in library
-            </p>
+            <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-xl border border-[#5cffc9]/10 bg-[#5cffc9]/[0.025] px-3 py-2 text-[10px] font-mono text-[#77738e]">
+              <span className="font-semibold text-[#5cffc9]">
+                ✓ {health.profile || 'Auto Safe'}
+              </span>
+              <span>
+                CPU {health.cpu_threads || '?'} threads · RAM {health.ram_free_gb ?? '?'} / {health.ram_total_gb ?? '?'} GB free
+              </span>
+              <span>
+                {health.gpu
+                  ? `RTX GPU ${health.vram_free_gb ?? '?'} / ${health.vram_total_gb ?? '?'} GB VRAM free`
+                  : 'Game modes use CPU-safe rendering'}
+              </span>
+              <span className={health.safe_modes?.image_to_3d ? 'text-[#5cffc9]/80' : 'text-amber-300/80'}>
+                3D · Top-down · Side: ready · Image→3D: {health.safe_modes?.image_to_3d ? 'ready (auto-managed)' : 'limited'}
+              </span>
+              <span>
+                Local AI {health.ollama ? 'ready' : 'offline (keyword fallback)'} · {health.library_kinds.length} characters
+              </span>
+            </div>
             <div className="flex flex-wrap justify-center gap-1.5">
               <span className="text-[10px] font-mono text-[#4a4764] self-center">cast today:</span>
               {health.library_kinds.map((k) => (

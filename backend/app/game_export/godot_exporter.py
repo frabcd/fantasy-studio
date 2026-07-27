@@ -50,8 +50,48 @@ const RUN := __RUN__
 const VIEW := "__VIEW__"    # 3d / topdown / side — same presets as the web runtime
 var yaw := 0.0
 var pitch := 0.35
+var anim_player: AnimationPlayer
+var current_anim := ""
+var attack_anim_left := 0.0
+var was_on_floor := true
+var land_pulse := 0.0
+var model_base_scale := Vector3.ONE
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+\tif node is AnimationPlayer:
+\t\treturn node as AnimationPlayer
+\tfor child in node.get_children():
+\t\tvar found := _find_anim_player(child)
+\t\tif found:
+\t\t\treturn found
+\treturn null
+
+func _pick_anim(wanted: String) -> String:
+\tif not anim_player:
+\t\treturn ""
+\tfor candidate in anim_player.get_animation_list():
+\t\tif String(candidate).to_lower() == wanted:
+\t\t\treturn String(candidate)
+\tfor candidate in anim_player.get_animation_list():
+\t\tif wanted in String(candidate).to_lower():
+\t\t\treturn String(candidate)
+\treturn ""
+
+func _play_anim(wanted: String, restart := false) -> bool:
+\tif not anim_player:
+\t\treturn false
+\tvar picked := _pick_anim(wanted)
+\tif picked.is_empty():
+\t\treturn false
+\tif restart or picked != current_anim:
+\t\tanim_player.play(picked, 0.16)
+\t\tcurrent_anim = picked
+\treturn true
 
 func _ready() -> void:
+\tanim_player = _find_anim_player($Model)
+\tmodel_base_scale = $Model.scale
+\t_play_anim("idle")
 \tif VIEW == "3d":
 \t\tInput.mouse_mode = Input.MOUSE_MODE_CAPTURED
 \telse:
@@ -76,6 +116,8 @@ func _unhandled_input(event: InputEvent) -> void:
 \t\t_attack()
 
 func _attack() -> void:
+\tif _play_anim("attack", true):
+\t\tattack_anim_left = 0.5
 \tvar m := get_node_or_null("/root/Main/Mission")
 \tfor n in get_tree().get_nodes_in_group("hostile"):
 \t\tif n.has_method("take_hit") and global_position.distance_to(n.global_position) < 2.4:
@@ -103,6 +145,28 @@ func _physics_process(delta: float) -> void:
 \tif dir.length() > 0.1:
 \t\t$Model.rotation.y = lerp_angle($Model.rotation.y, atan2(dir.x, dir.z) + PI, 10.0 * delta)
 \tmove_and_slide()
+\tattack_anim_left = maxf(0.0, attack_anim_left - delta)
+\tvar grounded := is_on_floor()
+\tif grounded and not was_on_floor:
+\t\tland_pulse = 1.0
+\tif attack_anim_left <= 0.0:
+\t\tif not grounded:
+\t\t\tif not _play_anim("jump"):
+\t\t\t\t_play_anim("idle")
+\t\t\t\tif anim_player: anim_player.speed_scale = 0.2
+\t\telif input.length() < 0.1:
+\t\t\t_play_anim("idle")
+\t\t\tif anim_player: anim_player.speed_scale = 1.0
+\t\telif Input.is_key_pressed(KEY_SHIFT):
+\t\t\t_play_anim("run")
+\t\t\tif anim_player: anim_player.speed_scale = 1.0
+\t\telse:
+\t\t\t_play_anim("walk")
+\t\t\tif anim_player: anim_player.speed_scale = 1.0
+\tland_pulse = maxf(0.0, land_pulse - delta * 5.5)
+\tvar squash := sin(land_pulse * PI)
+\t$Model.scale = model_base_scale * Vector3(1.0 + squash * 0.055, 1.0 - squash * 0.085, 1.0 + squash * 0.055)
+\twas_on_floor = grounded
 \t# third-person camera on a yaw/pitch arm (2D views keep the fixed arm)
 \tif VIEW == "3d":
 \t\t$Arm.rotation = Vector3(-pitch, yaw, 0)

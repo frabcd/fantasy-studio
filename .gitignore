@@ -64,6 +64,19 @@ desktop.ini
 # Render outputs and large per-render artifacts (per-subdir paths
 # explicit so a contributor's quick `git status` doesn't trip on a
 # 100GB outputs/ tree)
+# Local desktop installation payloads. These contain downloaded models,
+# portable runtimes, caches, and machine-specific launch settings.
+/Models/
+/Runtime/
+/Temp/
+/Launcher/
+
+# User-created game characters and their personal registry are generated at
+# runtime and may be very large. Curated GLBs already tracked by Git remain.
+backend/assets/user_library/
+backend/assets/library/*.glb
+backend/data/game_user_library.json
+
 backend/outputs/
 **/blender_render_*/
 *.mp4
